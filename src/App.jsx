@@ -78,8 +78,8 @@ export default function App() {
         <Suspense fallback={<Loader />}>
           <GeoDashboard
             countries={countries}
-            title="Р“РµРѕ-Р°РЅР°Р»РёС‚РёРєР°"
-            subtitle="Р’СЃРµ РіСЂР°С„РёРєРё РїРµСЂРµСЃС‡РёС‚С‹РІР°СЋС‚СЃСЏ РѕС‚ РѕРґРЅРѕРіРѕ С„РёР»СЊС‚СЂР°"
+            title="Гео-аналитика"
+            subtitle="Все графики пересчитываются от одного фильтра"
           />
         </Suspense>
       ) : (

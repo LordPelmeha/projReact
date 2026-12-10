@@ -34,7 +34,6 @@ function CountryModal({ country, onClose, onOpenOnMap }) {
           <div><dt>Население</dt><dd>{fmtCompact(country.population)}</dd></div>
           <div><dt>Площадь</dt><dd>{Math.round(country.area).toLocaleString('ru-RU')} км²</dd></div>
           <div><dt>Плотность</dt><dd>{country.density != null ? Math.round(country.density) + ' чел/км²' : '—'}</dd></div>
-          <div><dt>Джини</dt><dd>{country.gini != null ? country.gini : '—'}</dd></div>
           <div><dt>Регион</dt><dd>{country.region}</dd></div>
         </dl>
         <button className="small-modal-action" onClick={() => onOpenOnMap(country)}>Показать на карте →</button>
@@ -524,9 +523,7 @@ export default function GeoDashboard({ countries: rawCountries, title = 'Гео-
       : active.reduce((s, c) => s + c.population, 0)
     const area = active.reduce((s, c) => s + c.area, 0)
     const density = area > 0 ? pop / area : 0
-    const giniList = active.filter((c) => c.gini != null)
-    const gini = giniList.length ? giniList.reduce((s, c) => s + c.gini, 0) / giniList.length : null
-    return { count: scoped.length, pop, area, density, gini }
+    return { count: scoped.length, pop, area, density }
   }, [scoped, excludedCodes, worldPopYear])
 
   const pinnedCountry = countryByCode.get(pinned)
@@ -601,7 +598,6 @@ export default function GeoDashboard({ countries: rawCountries, title = 'Гео-
         <Kpi label="Стран в фильтре" value={kpis.count} format={compactInt} />
         <Kpi label="Суммарное население" value={kpis.pop} format={fmtCompact} />
         <Kpi label="Средняя плотность" value={kpis.density} format={(v) => Math.round(v) + ' /км²'} />
-        <Kpi label="Средний Джини" value={kpis.gini ?? 0} format={(v) => (kpis.gini != null ? v.toFixed(1) : '—')} />
       </div>
 
       <div className="dash">
