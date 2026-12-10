@@ -8,14 +8,14 @@ import RegionFilter from './components/RegionFilter.jsx'
 import Pagination from './components/Pagination.jsx'
 import Loader from './components/Loader.jsx'
 import ErrorState from './components/ErrorState.jsx'
-import GeoDashboard from './components/GeoDashboard.jsx'          // ← НОВОЕ
+import GeoDashboard from './components/GeoDashboard.jsx'          
 import './App.css'
 
 const PAGE_SIZE = 24
 
 export default function App() {
   const { countries, loading, error, warning, retry } = useCountries()
-  const [view, setView] = useState('cards')                      // ← НОВОЕ: 'cards' | 'analytics'
+  const [view, setView] = useState('cards')                  
   const [query, setQuery] = useState('')
   const [region, setRegion] = useState('all')
   const [page, setPage] = useState(1)
@@ -50,7 +50,7 @@ export default function App() {
     <div className="app">
       <header className="app-header">
         <h1>Путеводитель по странам</h1>
-        {/* ← НОВОЕ: переключатель вкладок */}
+        {}
         <div className="view-tabs" role="tablist" aria-label="Раздел">
           <button
             type="button"
@@ -74,7 +74,7 @@ export default function App() {
         {warning && <div className="warning">{warning}</div>}
       </header>
 
-      {view === 'analytics' ? (                                  /* ← НОВОЕ */
+      {view === 'analytics' ? (                                 
         <GeoDashboard
           countries={countries}
           title="Гео-аналитика"
