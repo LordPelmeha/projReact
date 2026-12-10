@@ -1,6 +1,11 @@
 import { useMemo, useRef, useState, useEffect } from 'react'
+import { Doughnut } from 'react-chartjs-2'
+import '../lib/chartSetup.js'
 import worldPaths from '../data/worldPaths.json'
 import numToCca3 from '../data/numToCca3.json'
+import { usePopulationHistory, useWorldPopulation } from '../hooks/usePopulation.js'
+import { useQueryClient } from '@tanstack/react-query'
+import { worldPopulationUrl, fetchWorldBank, filterAggregates } from '../utils/worldBank.js'
 import { scaleLinear, niceMax, fmtCompact, fmtPercent, compactInt } from '../utils/analytics.js'
 import './GeoDashboard.css'
 
@@ -9,30 +14,8 @@ import './GeoDashboard.css'
 // темпам роста. В реальном проекте сюда пришёл бы /history или World Bank API.
 // ---------------------------------------------------------------------------
 const YEARS = [2000, 2005, 2010, 2015, 2020, 2024]
-// CAGR по регионам (UN World Population Prospects, 2000–2024, диапазоны)
-const GROWTH = {
-  Africa: 1.0246, Asia: 1.0092, Americas: 1.0089, Europe: 0.9989,
-  Oceania: 1.0148, Antarctic: 1.0002, Polar: 1.0002, 'Antarctic Ocean': 1.0002,
-}
-function hash01(str) {
-  let h = 2166136261
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i)
-    h = Math.imul(h, 16777619)
-  }
-  return ((h >>> 0) % 1000) / 1000
-}
-function countryGrowth(country) {
-  const base = GROWTH[country.region] ?? 1.008
-  const wobble = 1 + (hash01(country.cca3) - 0.5) * 0.7 // ±35% вокруг темпa региона
-  return 1 + (base - 1) * wobble
-}
-function populationAt(country, yearIdx) {
-  const g = countryGrowth(country)
-  return Math.round(country.population / Math.pow(g, YEARS.length - 1 - yearIdx))
-}
 
-// Локальная модалка стран: щёлкнули по бару/донату — появилась карточка
+// Локальная модалка страны: щёлкнули по бару/донату — появилась карточка
 function CountryModal({ country, onClose, onOpenOnMap }) {
   useEffect(() => {
     const onKey = (e) => e.key === 'Escape' && onClose()
@@ -61,52 +44,97 @@ function CountryModal({ country, onClose, onOpenOnMap }) {
 }
 
 // ---------------------------------------------------------------------------
-// Кольцевой график регионов с hover/click
+// Кольцевой график регионов на Chart.js (Doughnut)
 // ---------------------------------------------------------------------------
+const regionCenterTextPlugin = {
+  id: 'regionCenterText',
+  afterDraw(chart) {
+    const opts = chart.options?.plugins?.regionCenterText || {}
+    const { chartArea, ctx } = chart
+    if (!chartArea) return
+    const cx = (chartArea.left + chartArea.right) / 2
+    const cy = (chartArea.top + chartArea.bottom) / 2
+    const styles = getComputedStyle(document.documentElement)
+    const label = opts.activeLabel || 'Мир'
+    const value = opts.activeValue != null ? opts.activeValue : (opts.total ?? 0)
+    ctx.save()
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = (styles.getPropertyValue('--text') || '#6b6375').trim()
+    ctx.font = '11px system-ui, "Segoe UI", Roboto, sans-serif'
+    ctx.fillText(label, cx, cy - 4)
+    ctx.fillStyle = (styles.getPropertyValue('--text-h') || '#08060d').trim()
+    ctx.font = '650 17px system-ui, "Segoe UI", Roboto, sans-serif'
+    ctx.fillText(fmtCompact(value), cx, cy + 22)
+    ctx.restore()
+  },
+}
+
 function RegionDonut({ data, selected, onSelect, total }) {
   const [hover, setHover] = useState(null)
-  const size = 210, r = 84, cx = size / 2, cy = size / 2
-  const stroke = 26, gap = 2
-  let acc = 0
-  const arcs = data.map((d) => {
-    const frac = d.value / total
-    const a0 = acc * 2 * Math.PI
-    acc += frac
-    const a1 = acc * 2 * Math.PI
-    const pad = gap / r
-    const sa = a0 + pad / 2, ea = Math.max(sa, a1 - pad / 2)
-    const large = ea - sa > Math.PI ? 1 : 0
-    return {
-      ...d, frac,
-      d: `M ${cx + r * Math.sin(sa)} ${cy - r * Math.cos(sa)} A ${r} ${r} 0 ${large} 1 ${cx + r * Math.sin(ea)} ${cy - r * Math.cos(ea)}`,
-    }
-  })
+  const chartRef = useRef(null)
   const active = hover ?? selected
+  const activeData = active ? data.find((d) => d.region === active) : null
+
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)')
+    const handler = () => chartRef.current?.update()
+    mq.addEventListener('change', handler)
+    return () => mq.removeEventListener('change', handler)
+  }, [])
+
+  if (!data.length || !total) {
+    return (
+      <div className="donut-wrap">
+        <svg viewBox="0 0 210 210" className="donut" role="img" aria-label="Доля регионов по населению">
+          <circle cx="105" cy="105" r="84" fill="none" stroke="var(--chip-bg)" strokeWidth="26" />
+        </svg>
+        <div className="donut-legend" role="listbox" aria-label="Регионы" />
+      </div>
+    )
+  }
+
+  const ariaLabel = `Доля регионов по населению. Активный: ${activeData ? activeData.label + ', ' + fmtCompact(activeData.value) : 'Мир, ' + fmtCompact(total)}`
+
+  const chartData = {
+    labels: data.map((d) => d.label),
+    datasets: [{
+      data: data.map((d) => d.value),
+      backgroundColor: data.map((d) => d.color),
+      borderWidth: 0,
+      hoverOffset: 8,
+    }],
+  }
+
+  const options = {
+    cutout: '70%',
+    responsive: true,
+    maintainAspectRatio: true,
+    plugins: {
+      legend: { display: false },
+      tooltip: { enabled: false },
+      regionCenterText: {
+        activeLabel: activeData?.label ?? null,
+        activeValue: activeData?.value ?? null,
+        total,
+      },
+    },
+    onClick: (_evt, elements) => {
+      if (!elements || !elements.length) return
+      const idx = elements[0].index
+      if (data[idx]) onSelect(data[idx].region)
+    },
+    onHover: (_evt, elements) => {
+      if (elements && elements.length) setHover(data[elements[0].index].region)
+      else setHover(null)
+    },
+  }
+
   return (
     <div className="donut-wrap">
-      <svg viewBox={`0 0 ${size} ${size}`} className="donut" role="img" aria-label="Доля регионов по населению">
-        {arcs.map((a) => (
-          <path
-            key={a.region}
-            d={a.d}
-            fill="none"
-            stroke={a.color}
-            strokeWidth={active === a.region ? stroke + 5 : stroke}
-            strokeOpacity={active && active !== a.region ? 0.28 : 1}
-            className="donut-arc"
-            onMouseEnter={() => setHover(a.region)}
-            onMouseLeave={() => setHover(null)}
-            onClick={() => onSelect(a.region)}
-          />
-        ))}
-        {total === 0 && <circle cx={cx} cy={cy} r={r} fill="none" stroke="var(--chip-bg)" strokeWidth={stroke} />}
-        <text x={cx} y={cy - 4} textAnchor="middle" className="donut-center-label">
-          {active ? data.find((d) => d.region === active)?.label : 'Мир'}
-        </text>
-        <text x={cx} y={cy + 22} textAnchor="middle" className="donut-center-value">
-          {fmtCompact(active ? data.find((d) => d.region === active)?.value ?? 0 : total)}
-        </text>
-      </svg>
+      <div className="donut" role="img" aria-label={ariaLabel} style={{ width: 190, height: 190, position: 'relative' }}>
+        <Doughnut ref={chartRef} data={chartData} options={options} plugins={[regionCenterTextPlugin]} />
+      </div>
       <div className="donut-legend" role="listbox" aria-label="Регионы">
         {data.map((d) => (
           <button
@@ -166,16 +194,42 @@ function CountryBars({ items, metric, onPick, pinned, onHover, linked }) {
 // ---------------------------------------------------------------------------
 function Timeline({ country, yearIdx, onYear }) {
   const w = 640, h = 174, pad = { l: 56, r: 16, t: 26, b: 26 }
-  const vals = YEARS.map((_, i) => populationAt(country, i))
+  const historyQuery = usePopulationHistory(country?.cca3)
+  const history = historyQuery.data
+
+  const valueByYear = useMemo(() => {
+    const m = new Map()
+    if (!history) return m
+    let last = null
+    for (let i = 0; i < history.years.length; i++) {
+      const y = history.years[i]
+      const v = history.values[i]
+      if (v != null) last = v
+      m.set(y, last)
+    }
+    return m
+  }, [history])
+
+  const rawVals = YEARS.map((yr) => valueByYear.get(yr) ?? null)
+  const vals = []
+  let lastVal = null
+  for (const v of rawVals) {
+    if (v != null) lastVal = v
+    vals.push(lastVal != null ? lastVal : (country?.population ?? 0))
+  }
+
+  if (historyQuery.isError) {
+    return <div className="timeline-empty">Нет данных World Bank для {country?.name?.common}</div>
+  }
+
   const min = Math.min(...vals)
   const max = Math.max(...vals)
-  // нижняя граница — не 0, а ~min, чтобы видеть форму роста (для отдельных стран)
   const lo = Math.max(0, min - (max - min) * 0.8 - max * 0.01)
   const x = scaleLinear([0, YEARS.length - 1], [pad.l, w - pad.r])
   const y = scaleLinear([lo, max * 1.04], [h - pad.b, pad.t])
   const pts = vals.map((v, i) => `${x(i)},${y(v)}`).join(' ')
   const area = `${x(0)},${h - pad.b} ${pts} ${x(YEARS.length - 1)},${h - pad.b}`
-  const growth = (vals[YEARS.length - 1] / vals[0] - 1) * 100
+  const growth = vals[0] > 0 ? (vals[YEARS.length - 1] / vals[0] - 1) * 100 : 0
   return (
     <>
       <svg viewBox={`0 0 ${w} ${h}`} className="timeline" role="img" aria-label={`Население ${country.name.common} по годам`}>
@@ -351,6 +405,13 @@ export default function GeoDashboard({ countries: rawCountries, title = 'Гео-
   const [hoverCode, setHoverCode] = useState(null)
   const countryByNum = useMemo(() => new Map(countries.filter((c) => c.numeric).map((c) => [c.numeric, c])), [])
   const countryByCode = useMemo(() => new Map(countries.map((c) => [c.cca3, c])), [])
+  const cca3Set = useMemo(() => new Set(countries.map((c) => c.cca3).filter(Boolean)), [countries])
+
+  const qc = useQueryClient()
+  const year = YEARS[yearIdx]
+  const worldPopYear = useWorldPopulation(year, cca3Set)
+  const worldPop2000 = useWorldPopulation(2000, cca3Set)
+  const worldPop2024 = useWorldPopulation(2024, cca3Set)
 
   // «Живой» набор стран от фильтра региона
   const scoped = useMemo(() => {
@@ -381,9 +442,13 @@ export default function GeoDashboard({ countries: rawCountries, title = 'Гео-
   const yearAware = metric === 'population'
   const barItems = useMemo(() => {
     if (yearAware) {
+      const wmap = worldPopYear.data
       return scoped
-        .filter((c) => !excludedCodes.includes(c.cca3) && c.population > 0)
-        .map((c) => ({ ...c, value: populationAt(c, yearIdx) }))
+        .map((c) => {
+          const v = wmap ? wmap.get(c.cca3) : c.population
+          return v != null ? { ...c, value: v } : null
+        })
+        .filter((c) => c && !excludedCodes.includes(c.cca3) && c.value > 0)
         .sort((a, b) => b.value - a.value)
         .slice(0, 10)
         .map((c) => ({ cca3: c.cca3, name: c.name, flagEmoji: c.flagEmoji, flags: c.flags, value: c.value }))
@@ -393,7 +458,7 @@ export default function GeoDashboard({ countries: rawCountries, title = 'Гео-
       .sort((a, b) => metricDef.get(b) - metricDef.get(a))
       .slice(0, 10)
       .map((c) => ({ cca3: c.cca3, name: c.name, flagEmoji: c.flagEmoji, flags: c.flags, value: metricDef.get(c) }))
-  }, [scoped, metric, excludedCodes, yearAware, yearIdx, metricDef])
+  }, [scoped, metric, excludedCodes, yearAware, yearIdx, metricDef, worldPopYear])
 
   // «Проигрывание» таймлайна
   const [playing, setPlaying] = useState(false)
@@ -407,6 +472,26 @@ export default function GeoDashboard({ countries: rawCountries, title = 'Гео-
     }, 900)
     return () => clearInterval(t)
   }, [playing])
+
+  useEffect(() => {
+    if (!playing) return
+    for (let k = 1; k <= 2; k++) {
+      const yi = yearIdx + k
+      if (yi >= YEARS.length) break
+      const yr = YEARS[yi]
+      qc.prefetchQuery({
+        queryKey: ['population', 'world', yr],
+        queryFn: async () => {
+          const { rows } = await fetchWorldBank(worldPopulationUrl(yr))
+          const filtered = filterAggregates(rows, cca3Set)
+          const map = new Map()
+          for (const r of filtered) if (r.value != null) map.set(r.countryiso3code, r.value)
+          return map
+        },
+        staleTime: 7 * 24 * 60 * 60 * 1000,
+      })
+    }
+  }, [playing, yearIdx, qc, cca3Set])
   const play = () => {
     if (yearIdx >= YEARS.length - 1) setYearIdx(0)
     setPlaying((p) => !p)
@@ -417,25 +502,32 @@ export default function GeoDashboard({ countries: rawCountries, title = 'Гео-
     const values = {}
     let max = 0
     for (const c of scoped) {
-      const v = metricDef.get(c)
+      let v = metricDef.get(c)
+      if (metric === 'population') {
+        const wv = worldPopYear.data?.get(c.cca3)
+        if (wv != null) v = wv
+      }
       if (c.numeric && v != null && !excludedCodes.includes(c.cca3)) {
         values[c.numeric] = v
         max = Math.max(max, v)
       }
     }
     return { values, max }
-  }, [scoped, metric, excludedCodes])
+  }, [scoped, metric, excludedCodes, worldPopYear, metricDef])
 
   // KPI от того же фильтра
   const kpis = useMemo(() => {
     const active = scoped.filter((c) => !excludedCodes.includes(c.cca3) && c.area > 0)
-    const pop = active.reduce((s, c) => s + c.population, 0)
+    const wmap = worldPopYear.data
+    const pop = wmap && wmap.size
+      ? active.reduce((s, c) => s + (wmap.get(c.cca3) ?? 0), 0)
+      : active.reduce((s, c) => s + c.population, 0)
     const area = active.reduce((s, c) => s + c.area, 0)
     const density = area > 0 ? pop / area : 0
     const giniList = active.filter((c) => c.gini != null)
     const gini = giniList.length ? giniList.reduce((s, c) => s + c.gini, 0) / giniList.length : null
     return { count: scoped.length, pop, area, density, gini }
-  }, [scoped, excludedCodes])
+  }, [scoped, excludedCodes, worldPopYear])
 
   const pinnedCountry = countryByCode.get(pinned)
 
@@ -449,17 +541,25 @@ export default function GeoDashboard({ countries: rawCountries, title = 'Гео-
 
   // «Кто растёт быстрее всех» в текущем фильтре — тоже от региона
   const risers = useMemo(() => {
+    const m0 = worldPop2000.data
+    const m1 = worldPop2024.data
     const list = scoped
       .filter((c) => c.population > 0)
       .map((c) => {
-        const a = populationAt(c, 0)
-        const b = populationAt(c, YEARS.length - 1)
-        return { c, growth: a > 0 ? b / a - 1 : 0 }
+        const a = m0?.get(c.cca3)
+        const b = m1?.get(c.cca3)
+        const growth = a && b && a > 0 ? b / a - 1 : null
+        return { c, growth }
       })
-    const growing = list.some((x) => x.growth > 0)
-    const sorted = [...list].sort((x, y) => (growing ? y.growth - x.growth : x.growth - y.growth))
-    return { growing, items: sorted.slice(0, 3) }
-  }, [scoped])
+    const hasGrowth = list.some((x) => x.growth != null)
+    const growing = hasGrowth && list.some((x) => (x.growth ?? 0) > 0)
+    const sorted = [...list].sort((x, y) => {
+      const gx = x.growth ?? 0
+      const gy = y.growth ?? 0
+      return growing ? gy - gx : gx - gy
+    })
+    return { growing, items: sorted.slice(0, 3), loading: !m0 || !m1 }
+  }, [scoped, worldPop2000, worldPop2024])
 
   return (
     <div className="app">
@@ -550,8 +650,8 @@ export default function GeoDashboard({ countries: rawCountries, title = 'Гео-
                   {c.flagEmoji || (c.flags?.svg ? <img src={c.flags.svg} alt="" width="16" height="11" loading="lazy" /> : '·')}
                 </span>
                 <span className="riser-name">{c.name.common}</span>
-                <span className={`riser-delta ${growth >= 0 ? 'up' : 'down'}`}>
-                  {growth >= 0 ? '+' : ''}{(growth * 100).toFixed(0)}%
+                <span className={`riser-delta ${growth == null ? '' : growth >= 0 ? 'up' : 'down'}`}>
+                  {growth == null ? '—' : `${growth >= 0 ? '+' : ''}${(growth * 100).toFixed(0)}%`}
                 </span>
               </button>
             ))}
