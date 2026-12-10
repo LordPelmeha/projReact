@@ -1,28 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 
-const CACHE_KEY = 'countries_cache'
-const TTL = 24 * 60 * 60 * 1000
 const API_URL = 'https://countries.dev/countries'
-
-function readCache() {
-  try {
-    const raw = localStorage.getItem(CACHE_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw)
-    if (!parsed || !Array.isArray(parsed.data)) return null
-    return parsed
-  } catch {
-    return null
-  }
-}
-
-function writeCache(data) {
-  try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify({ data, timestamp: Date.now() }))
-  } catch {
-    // ignore storage errors
-  }
-}
+const TTL = 24 * 60 * 60 * 1000
 
 function normalize(country) {
   const currencies = {}
@@ -58,63 +37,27 @@ function normalize(country) {
 }
 
 export function useCountries() {
-  const [countries, setCountries] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(null)
-  const [warning, setWarning] = useState(null)
-  const [retryTick, setRetryTick] = useState(0)
+  const query = useQuery({
+    queryKey: ['countries'],
+    queryFn: async ({ signal }) => {
+      const res = await fetch(API_URL, { signal })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const data = await res.json()
+      return (Array.isArray(data) ? data : []).map(normalize)
+    },
+    staleTime: TTL,
+    gcTime: 7 * 24 * 60 * 60 * 1000,
+    retry: 0,
+  })
 
-  useEffect(() => {
-    const controller = new AbortController()
-    let cancelled = false
+  const countries = query.data ?? []
+  const loading = query.isLoading
+  const error = query.isError && !query.data
+    ? (query.error?.message || 'Не удалось загрузить данные')
+    : null
+  const warning = query.isError && !!query.data
+    ? 'Не удалось обновить данные. Показаны сохранённые.'
+    : null
 
-    async function load() {
-      setLoading(true)
-      setError(null)
-      setWarning(null)
-
-      const cache = readCache()
-      const fresh = cache && Date.now() - cache.timestamp < TTL
-
-      if (fresh) {
-        setCountries(cache.data)
-        setLoading(false)
-        return
-      }
-
-      try {
-        const res = await fetch(API_URL, { signal: controller.signal })
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const data = await res.json()
-        if (cancelled) return
-        const normalized = (Array.isArray(data) ? data : []).map(normalize)
-        setCountries(normalized)
-        writeCache(normalized)
-        setLoading(false)
-      } catch (err) {
-        if (cancelled || controller.signal.aborted) return
-        if (cache) {
-          setCountries(cache.data)
-          setWarning('Не удалось обновить данные. Показаны сохранённые.')
-          setLoading(false)
-        } else {
-          setError(err?.message || 'Не удалось загрузить данные')
-          setLoading(false)
-        }
-      }
-    }
-
-    load()
-
-    return () => {
-      cancelled = true
-      controller.abort()
-    }
-  }, [retryTick])
-
-  function retry() {
-    setRetryTick((t) => t + 1)
-  }
-
-  return { countries, loading, error, warning, retry }
+  return { countries, loading, error, warning, retry: () => query.refetch() }
 }

@@ -1,12 +1,12 @@
 import { useMemo, useRef, useState, useEffect } from 'react'
-import { Doughnut } from 'react-chartjs-2'
+import { Doughnut, Line } from 'react-chartjs-2'
 import '../lib/chartSetup.js'
 import worldPaths from '../data/worldPaths.json'
 import numToCca3 from '../data/numToCca3.json'
 import { usePopulationHistory, useWorldPopulation } from '../hooks/usePopulation.js'
 import { useQueryClient } from '@tanstack/react-query'
 import { worldPopulationUrl, fetchWorldBank, filterAggregates } from '../utils/worldBank.js'
-import { scaleLinear, niceMax, fmtCompact, fmtPercent, compactInt } from '../utils/analytics.js'
+import { niceMax, fmtCompact, fmtPercent, compactInt } from '../utils/analytics.js'
 import './GeoDashboard.css'
 
 // ---------------------------------------------------------------------------
@@ -192,7 +192,7 @@ function CountryBars({ items, metric, onPick, pinned, onHover, linked }) {
 // Мини-таймлайн населения: клик по году — подсветить точку
 // ---------------------------------------------------------------------------
 function Timeline({ country, yearIdx, onYear }) {
-  const w = 640, h = 174, pad = { l: 56, r: 16, t: 26, b: 26 }
+  const chartRef = useRef(null)
   const historyQuery = usePopulationHistory(country?.cca3)
   const history = historyQuery.data
 
@@ -217,44 +217,69 @@ function Timeline({ country, yearIdx, onYear }) {
     vals.push(lastVal != null ? lastVal : (country?.population ?? 0))
   }
 
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)')
+    const handler = () => chartRef.current?.update()
+    mq.addEventListener('change', handler)
+    return () => mq.removeEventListener('change', handler)
+  }, [])
+
   if (historyQuery.isError) {
     return <div className="timeline-empty">Нет данных World Bank для {country?.name?.common}</div>
   }
 
-  const min = Math.min(...vals)
-  const max = Math.max(...vals)
-  const lo = Math.max(0, min - (max - min) * 0.8 - max * 0.01)
-  const x = scaleLinear([0, YEARS.length - 1], [pad.l, w - pad.r])
-  const y = scaleLinear([lo, max * 1.04], [h - pad.b, pad.t])
-  const pts = vals.map((v, i) => `${x(i)},${y(v)}`).join(' ')
-  const area = `${x(0)},${h - pad.b} ${pts} ${x(YEARS.length - 1)},${h - pad.b}`
+  const text = getComputedStyle(document.documentElement).getPropertyValue('--text').trim() || '#6b6375'
   const growth = vals[0] > 0 ? (vals[YEARS.length - 1] / vals[0] - 1) * 100 : 0
+
+  const data = {
+    labels: YEARS.map(String),
+    datasets: [{
+      data: vals,
+      borderColor: '#a855f7',
+      backgroundColor: 'rgba(168, 85, 247, 0.18)',
+      fill: true,
+      tension: 0.3,
+      spanGaps: true,
+      pointRadius: vals.map((_, i) => (i === yearIdx ? 6 : 3.5)),
+      pointHoverRadius: 6,
+      pointBackgroundColor: vals.map((_, i) => (i === yearIdx ? '#a855f7' : '#ffffff')),
+      pointBorderColor: '#a855f7',
+      pointBorderWidth: 2,
+    }],
+  }
+
+  const options = {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        callbacks: {
+          label: (ctx) => fmtCompact(ctx.parsed.y),
+        },
+      },
+    },
+    scales: {
+      x: { ticks: { color: text, font: { size: 11 } }, grid: { display: false } },
+      y: { ticks: { color: text, font: { size: 11 }, callback: (v) => fmtCompact(v) }, grid: { color: 'rgba(128,128,128,0.15)' } },
+    },
+    onClick: (_evt, elements) => {
+      if (!elements || !elements.length) return
+      const idx = elements[0].index
+      if (typeof idx === 'number') onYear(idx)
+    },
+  }
+
   return (
     <>
-      <svg viewBox={`0 0 ${w} ${h}`} className="timeline" role="img" aria-label={`Население ${country.name.common} по годам`}>
-        {[0, 0.5, 1].map((f) => (
-          <text key={f} x={pad.l - 8} y={y(lo + (max * 1.04 - lo) * f) + 4} textAnchor="end" className="timeline-axis">
-            {fmtCompact(lo + (max * 1.04 - lo) * f)}
-          </text>
-        ))}
-        {YEARS.map((yr, i) => (
-          <g key={yr} className="timeline-tick" onClick={() => onYear(i)}>
-            <line x1={x(i)} x2={x(i)} y1={pad.t} y2={h - pad.b} />
-            <circle cx={x(i)} cy={y(vals[i])} r={i === yearIdx ? 5 : 3.5} className={i === yearIdx ? 'is-active' : ''} />
-            <text x={x(i)} y={h - 8} textAnchor="middle">{yr}</text>
-          </g>
-        ))}
-        <polygon points={area} className="timeline-area" />
-        <polyline points={pts} className="timeline-line" />
-        <text x={x(yearIdx)} y={y(vals[yearIdx]) - 12} textAnchor="middle" className="timeline-value">
-          {fmtCompact(vals[yearIdx])}
-        </text>
-      </svg>
+      <div className="timeline" style={{ width: '100%', height: 174 }} role="img" aria-label={`Население ${country?.name?.common} по годам`}>
+        <Line ref={chartRef} data={data} options={options} />
+      </div>
       <div className="timeline-foot">
         <span className={growth >= 0 ? 'up' : 'down'}>
           {growth >= 0 ? '▲' : '▼'} {Math.abs(growth).toFixed(0)}% с 2000 года
         </span>
-        {country.region === 'Europe' && <span className="timeline-note">в Европе население в среднем сокращается</span>}
+        {country?.region === 'Europe' && <span className="timeline-note">в Европе население в среднем сокращается</span>}
       </div>
     </>
   )
@@ -633,7 +658,7 @@ export default function GeoDashboard({ countries: rawCountries, title = 'Гео-
             </button>
             <span className="timeline-hint">клик по точке или ▶ — год меняет и топ-10</span>
           </div>
-          {pinnedCountry && <Timeline country={pinnedCountry} yearIdx={yearIdx} onYear={setYearIdx} />}
+          {pinnedCountry && <Timeline country={pinnedCountry} yearIdx={yearIdx} onYear={(i) => { setPlaying(false); setYearIdx(i) }} />}
           <div className="risers">
             <div className="risers-title">{risers.growing ? 'Быстрее всех растут' : 'Быстрее всех сокращаются'}</div>
             {risers.items.map(({ c, growth }) => (
